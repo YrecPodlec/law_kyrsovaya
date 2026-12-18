@@ -1,0 +1,386 @@
+openapi: 3.1.0
+info:
+  title: ПРАВО — API управления юридическими делами
+  version: 1.0.0
+  description: >
+    REST API корпоративной CRM-системы «ПРАВО» (Next.js 16 + PostgreSQL 18 + Prisma 7).
+    Поддерживает серверные сессии BFF (HttpOnly cookie после OIDC + PKCE) и Bearer JWT
+    для межсервисных вызовов. Ошибки возвращаются в формате RFC 9457 (application/problem+json).
+servers:
+  - url: http://localhost:3000
+    description: Локальный и Docker-стенд
+paths:
+  /api/me:
+    get:
+      summary: Профиль текущего аутентифицированного сотрудника
+      operationId: getCurrentProfile
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      responses:
+        '200':
+          description: Безопасные claims сотрудника (sub, name, email, role, adGroup)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/cases:
+    get:
+      summary: Список доступных сотруднику дел (фильтрация по назначениям BOLA)
+      operationId: listCases
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/CaseStatus'
+      responses:
+        '200':
+          description: Массив доступных дел (без внутренних полей и содержимого материалов)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CaseSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      summary: Создать новое юридическое дело (только роль LAWYER)
+      operationId: createCase
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCaseRequest'
+      responses:
+        '201':
+          description: Дело создано
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/cases/{caseId}:
+    parameters:
+      - name: caseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Получить карточку дела и таймлайн (чужое или скрытое дело возвращает 404)
+      operationId: getCase
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      responses:
+        '200':
+          description: Карточка дела
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      summary: Частично обновить дело (strict BOPLA validation)
+      operationId: updateCase
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CasePatch'
+      responses:
+        '200':
+          description: Дело обновлено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      summary: Мягко скрыть дело (soft-delete; оригиналы в архиве и почте сохраняются)
+      operationId: deleteCase
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      responses:
+        '204':
+          description: Дело скрыто
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/cases/{caseId}/events:
+    post:
+      summary: Добавить событие или процессуальный срок в таймлайн дела
+      operationId: addCaseEvent
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventRequest'
+      responses:
+        '201':
+          description: Событие добавлено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/cases/{caseId}/materials:
+    post:
+      summary: Идемпотентная привязка документа архива или письма к делу (SSOT)
+      operationId: linkCaseMaterial
+      security:
+        - sessionCookie: []
+        - crmBearer: []
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [type, externalId]
+                  additionalProperties: false
+                  properties:
+                    type: { type: string, enum: [document] }
+                    externalId: { type: string }
+                    folderId: { type: string, enum: [contracts, appendices, court, evidence] }
+                - type: object
+                  required: [type, externalMessageId]
+                  additionalProperties: false
+                  properties:
+                    type: { type: string, enum: [email] }
+                    externalMessageId: { type: string }
+                    category: { type: string, enum: [client, court, counterparty] }
+      responses:
+        '201':
+          description: Новая привязка сохранена
+        '200':
+          description: Привязка уже существовала (идемпотентный ответ без дубликата)
+        '503':
+          description: Внешний источник (архив или почта) временно недоступен
+
+  /api/health/live:
+    get:
+      summary: Liveness probe (живость процесса Node.js)
+      responses:
+        '200':
+          description: Процесс активен
+
+  /api/health/ready:
+    get:
+      summary: Readiness probe (проверка PostgreSQL и отчёт о деградации внешних адаптеров)
+      responses:
+        '200':
+          description: Готов к приёму трафика (включая режим частичной деградации внешних систем)
+        '503':
+          description: PostgreSQL недоступен
+
+  /api/metrics:
+    get:
+      summary: Метрики Prometheus (RED/USE, зависимости, отказы 401/403, флаг деградации)
+      responses:
+        '200':
+          description: Prometheus text exposition format
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: pravo_session
+    crmBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    CaseStatus:
+      type: string
+      enum: [IN_PROGRESS, ON_HOLD, CLOSED]
+    Profile:
+      type: object
+      required: [sub, name, email, role, adGroup]
+      properties:
+        sub: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [LAWYER, ASSISTANT, ADMIN] }
+        adGroup: { type: string }
+    CreateCaseRequest:
+      type: object
+      required: [title, description, category, clientName]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 3, maxLength: 160 }
+        description: { type: string, minLength: 10, maxLength: 2000 }
+        category: { type: string, minLength: 2, maxLength: 120 }
+        clientName: { type: string, minLength: 2, maxLength: 160 }
+        clientInn: { type: string, pattern: '^\d{10,12}$' }
+        status: { $ref: '#/components/schemas/CaseStatus' }
+    CasePatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 3, maxLength: 160 }
+        description: { type: string, minLength: 10, maxLength: 2000 }
+        status: { $ref: '#/components/schemas/CaseStatus' }
+    CreateEventRequest:
+      type: object
+      required: [kind, date, title, description]
+      additionalProperties: false
+      properties:
+        kind: { type: string, enum: [OPENED, DEADLINE, HEARING] }
+        date: { type: string, format: date }
+        title: { type: string, minLength: 3, maxLength: 140 }
+        description: { type: string, minLength: 5, maxLength: 1000 }
+    CaseSummary:
+      type: object
+      required: [id, number, title, status, category, clientName, lawyerName, openedAt, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+        title: { type: string }
+        status: { $ref: '#/components/schemas/CaseStatus' }
+        category: { type: string }
+        clientName: { type: string }
+        lawyerName: { type: string }
+        openedAt: { type: string, format: date }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CaseDetail:
+      allOf:
+        - $ref: '#/components/schemas/CaseSummary'
+        - type: object
+          properties:
+            description: { type: string }
+            events:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  kind: { type: string }
+                  date: { type: string, format: date }
+                  title: { type: string }
+                  description: { type: string }
+    Problem:
+      type: object
+      required: [type, title, status, detail]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        traceId: { type: string }
+
+  responses:
+    BadRequest:
+      description: Неверный UUID или синтаксис JSON
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Отсутствующая или недействительная сессия/токен
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточно прав роли RBAC
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Дело отсутствует, скрыто или недоступно пользователю (BOLA)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    UnsupportedMedia:
+      description: Ожидается Content-Type application/json
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ValidationError:
+      description: Поля не прошли строгую валидацию схемы (включая запрет лишних полей)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }

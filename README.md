@@ -1,87 +1,74 @@
-# ПРАВО — учебная CRM юридической фирмы
+# ПРАВО — корпоративная CRM юридической фирмы (учебный проект)
 
-Next.js App Router, TypeScript, FSD и SCSS Modules.
+**Стек:** Next.js 16 (App Router, `output: "standalone"`), React 19, TypeScript, FSD, SCSS Modules, Prisma 7, PostgreSQL 18, Prometheus (`prom-client`), Grafana, Mailpit (SMTP/HTTP) / IMAP (`imapflow`), Docker Compose, Kubernetes.
 
-Главная `/` переводит в список дел `/cases`. У каждого дела три раздела:
+## Основные маршруты
 
-- `/cases/CASE-001` — обзор, сведения и таймлайн;
-- `/cases/CASE-001/documents` — документы по папкам, поиск, сортировка и текстовый предпросмотр;
-- `/cases/CASE-001/mail` — цепочки писем, фильтры по участникам и поиск по содержимому.
+- `/` → переадресация на `/cases` (без сессии — на `/login`).
+- `/login` — корпоративный вход SSO (учебный OpenID Connect: Authorization Code + PKCE S256, подпись RS256, серверная сессия в `HttpOnly` cookie, маппинг групп AD: `PRAVO_LAWYERS`, `PRAVO_ASSISTANTS`, `PRAVO_ADMINS`).
+- `/cases` — список доступных сотруднику дел (контроль BOLA), поиск, фильтры по статусу, создание дела (`LAWYER`).
+- `/cases/[caseNumber]` — обзор дела, смена статуса (`PATCH /api/v1/cases/{caseId}`), добавление сроков/событий в таймлайн (`POST /events`).
+- `/cases/[caseNumber]/documents` — дерево папок, поиск, сортировка, предпросмотр файлов из адаптера файлового архива (`local-fs`, монтируется `:ro`) и ручная привязка документов (SSOT).
+- `/cases/[caseNumber]/mail` — цепочки переписки, фильтры, поиск, ручная привязка писем из корпоративного почтового сервера (`mailpit` или `imap` read-only) и управляемый режим деградации.
+- `/admin` — панель администратора (`PRAVO_ADMINS` only): управление ролями AD, оффбординг с мгновенным отзывом сессий, назначения на дела, журнал аудита безопасности, живые метрики Prometheus, имитация отказов адаптеров и отправка тестовых писем в Mailpit.
 
-Слева находится переход к списку дел, внутри дела — навигация по его разделам.
-В документах родительская папка включает вложенные; поиск учитывает выбранную папку.
-В почте цепочки идут от новых к старым, а письма внутри цепочки — от ранних к поздним.
+## API и наблюдаемость
 
-## Запуск интерфейса
+- `GET /api/me` — профиль текущей сессии (`401` без сессии, `200` с сессией / Bearer JWT).
+- `GET/POST /api/v1/cases`, `GET/PATCH/DELETE /api/v1/cases/{caseId}` — REST CRUD, защита от BOLA (`404` на чужое дело) и BOPLA (`422` на лишние поля), ошибки по **RFC 9457 (`application/problem+json`)**, спецификация: [docs/openapi.yaml](docs/openapi.yaml).
+- `POST /api/v1/cases/{caseId}/events` — добавление события в таймлайн.
+- `POST /api/v1/cases/{caseId}/materials` — идемпотентная ручная привязка документа архива или письма (SSOT).
+- `GET /api/health/live` и `GET /api/health/ready` — раздельные пробы живости и готовности (PostgreSQL блокирует readiness, деградация почты/архива — нет).
+- `GET /metrics` (`/api/metrics`) — метрики Prometheus (`pravo_http_requests_total`, `pravo_http_request_duration_seconds`, `pravo_http_errors_5xx_total`, `pravo_auth_access_denied_total`, `pravo_dependency_duration_seconds`, `pravo_dependency_errors_total`, `pravo_degraded_mode_active`, `pravo_prisma_pool_connections`).
 
-Требуется Node.js 22.12+ (проект проверяется на Node.js 22).
+## Быстрый запуск всего корпоративного стенда (Docker Compose)
 
-```bash
-npm install
-npm run dev
-```
-
-Откройте адрес из терминала, обычно http://localhost:3000.
-Интерфейс работает на `src/entities/legal-case/model/demo-case.ts` без подключения к базе.
-Демонстрационная дата — 9 ноября 2026 года; ближайший срок — 12 ноября.
-Документы (`src/entities/case-document/model/documents.ts`) и переписка
-(`src/entities/email-thread/model/threads.ts`) — учебные примеры с привязкой к номеру дела.
-Подключение Google не имитируется: его отсутствие явно указано на страницах материалов.
-
-## PostgreSQL на Windows
-
-Для локальной установки нужны Windows PowerShell, Python 3.9+ и curl.exe.
-Команда скачивает серверные файлы PostgreSQL 18.6 из официального архива EDB в `.local/`,
-создаёт `.env` со случайным паролем и запускает отдельный экземпляр на `127.0.0.1:5433`.
-Системная служба не устанавливается; существующий `.env` сохраняется.
+Поднимает в единой сети: **PostgreSQL 18**, **Mailpit** (SMTP + Web UI почты), автомиграции + seed (`db-init`), **ПРАВО Web** (multi-stage образ Node 22 Alpine, non-root), **Prometheus** и **Grafana** с готовым 5-панельным дашбордом:
 
 ```bash
-npm run db:local
-npm run db:migrate
-npm run db:seed
-npm run db:check
+docker compose up -d --build
 ```
 
-Команды управления:
+Адреса сервисов после запуска:
+- CRM «ПРАВО»: http://localhost:3000
+- Mailpit (корпоративный почтовый сервер): http://localhost:8025
+- Prometheus (метрики и алерты): http://localhost:9090
+- Grafana (дашборд «Здоровье системы ПРАВО», `admin` / `pravo_grafana`): http://localhost:3001
+
+## Подключение внешнего почтового ящика (IMAP read-only)
+
+По умолчанию в Docker используется `MAIL_PROVIDER=mailpit`. Для подключения реального внешнего ящика (Яндекс / Mail.ru / Gmail по паролю приложения) задайте в `.env`:
+
+```env
+MAIL_PROVIDER=imap
+IMAP_HOST=imap.yandex.ru
+IMAP_PORT=993
+IMAP_TLS=true
+IMAP_USER=your-box@yandex.ru
+IMAP_PASS=app-password
+```
+
+## Деплой на Vercel (демо-стенд по публичной ссылке)
+
+Проект готов к деплою на Vercel Serverless ([vercel.json](vercel.json), [scripts/vercel-build.mjs](scripts/vercel-build.mjs)):
+- OIDC-коды и ключ подписи RS256 сохраняются в PostgreSQL (`SystemSetting`), поэтому вход SSO стабильно работает между serverless-функциями;
+- каталог `archive-share/` автоматически включается в сборку (`outputFileTracingIncludes`), а почтовый адаптер работает во встроенном режиме с сохранением тестовых писем из `/admin` в БД (либо подключается к реальному IMAP);
+- подключите **Neon Postgres** (Vercel Storage → Neon, бесплатный тариф) — переменная `DATABASE_URL` пропишется автоматически, а `vercel-build.mjs` сам применит миграции и выполнит seed при сборке.
+
+## Развёртывание в локальном Kubernetes (Docker Desktop K8s)
 
 ```bash
-npm run db:status
-npm run db:stop
-npm run db:local
-npm run db:studio
+# Если Docker Desktop K8s работает в режиме kind (нода desktop-control-plane), загрузите локальный образ в containerd ноды:
+docker save pravo-web:1.0.0 | docker exec -i desktop-control-plane ctr -n=k8s.io images import -
+
+kubectl apply -f k8s/local-demo.yaml
+kubectl -n pravo-demo rollout status deployment/pravo-web
+kubectl -n pravo-demo get pods,svc
 ```
 
-Повторный `db:local` запускает существующий кластер, а `db:seed` не удаляет данные
-и не создаёт дубликаты. Файлы `.local/` и `.env` не попадают в Git.
+Полные промышленные манифесты (Namespaces, ResourceQuota, RBAC, ConfigMap, Secret template, RollingUpdate Deployment, Service, NetworkPolicy) находятся в каталоге `k8s/`.
 
-## Альтернатива: Docker Compose
-
-Если установлен Docker, можно вместо локального сервера использовать контейнер:
-
-```bash
-# Скопируйте .env.example в .env и задайте свой пароль в обоих полях:
-# POSTGRES_PASSWORD и DATABASE_URL (в URL пароль должен быть URL-encoded).
-docker compose up -d
-npm run db:migrate
-npm run db:seed
-npm run db:check
-```
-
-Используйте один способ запуска PostgreSQL: оба варианта занимают порт 5433.
-`docker compose stop` останавливает контейнер и сохраняет данные в volume.
-
-## Prisma
-
-Схема: `prisma/schema.prisma`. Конфигурация CLI: `prisma.config.ts`.
-Серверный клиент: `src/shared/api/db.ts` (`getDb()`, защищён `server-only`).
-Сгенерированный клиент не хранится в Git: `npm install` и `npm run build` генерируют его.
-
-Модели: Client, Lawyer, LegalCase, CaseEvent, Document, Email.
-Предусмотрены связи, индексы, статусы и внешние идентификаторы Google.
-Документы и Gmail ещё не интегрированы. Страница продолжает использовать демоданные;
-БД можно проверить отдельно командой `db:check`.
-
-## Проверки
+## Проверки и тесты
 
 ```bash
 npm run lint
@@ -89,17 +76,6 @@ npm run typecheck
 npm test
 npm run db:validate
 npm run build
+# При запущенном Docker-стеке:
+CHECK_DOCKER_STACK=true npm run test:e2e
 ```
-
-`npm run test:page` проверяет уже запущенный сайт: все четыре маршрута, ссылки,
-порядок событий, подключённые SCSS Modules и обработку неизвестного дела.
-По умолчанию используется
-http://localhost:3000, другой адрес задаётся переменной `BASE_URL`.
-
-Для production: `npm run build`, затем `npm start`.
-
-## Структура
-
-В корневом `app/` остаются только Next.js entry points. FSD-слои и правила импортов
-описаны в [docs/architecture.md](docs/architecture.md). Каждый визуальный компонент
-имеет собственный SCSS Module; глобальных CSS-файлов и Tailwind нет.

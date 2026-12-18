@@ -1,0 +1,112 @@
+{
+  "uid": "pravo-health",
+  "title": "ПРАВО — Здоровье API, интеграций и безопасности",
+  "tags": ["pravo", "crm", "slo", "observability"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "1. Интенсивность трафика (Traffic / RPS по маршрутам)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "pravo-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route, method) (rate(pravo_http_requests_total[1m]))",
+          "legendFormat": "{{method}} {{route}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] }
+    },
+    {
+      "id": 2,
+      "title": "2. Ошибки HTTP 5xx и 4xx (раздельно)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "pravo-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status_class) (rate(pravo_http_requests_total{status_class=~\"4xx|5xx\"}[1m]))",
+          "legendFormat": "HTTP {{status_class}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] }
+    },
+    {
+      "id": 3,
+      "title": "3. Задержка ответов API (Latency p50 / p95 vs SLO 400 мс)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "pravo-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(pravo_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{route}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.50, sum by (le, route) (rate(pravo_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50 {{route}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 0.4 }
+            ]
+          },
+          "custom": { "thresholdsStyle": { "mode": "line" } }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "4. Внешние зависимости и режим деградации (Degraded Mode)",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "pravo-prometheus" },
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pravo_degraded_mode_active",
+          "legendFormat": "Degraded: {{source}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "UP (0)", "color": "green" }, "1": { "text": "DEGRADED (1)", "color": "orange" } } }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "5. Безопасность: отказы доступа (401 / 403 / BOLA)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "pravo-prometheus" },
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (increase(pravo_auth_access_denied_total[5m]))",
+          "legendFormat": "Отказ: {{reason}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    }
+  ]
+}

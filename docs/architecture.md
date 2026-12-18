@@ -1,46 +1,35 @@
-# Архитектура
+# Архитектура системы «ПРАВО»
 
-Маршруты Next.js остаются в корневом `app/`. FSD-код располагается в `src/`.
-Названия `_pages` и `_app` используются в соответствии с рекомендациями FSD,
-чтобы не конфликтовать с маршрутизаторами Next.js.
+Приложение реализовано в стиле **модульного монолита** на базе Next.js 16 (App Router) и методологии **Feature-Sliced Design (FSD)** со строгой изоляцией серверного слоя (`server-only`) и модульными стилями `*.module.scss` (без глобальных CSS-файлов и Tailwind).
 
 ```text
-app/                       # маршруты, layout и модуль базовых стилей
+proxy.ts                     # Next.js 16 Proxy: сквозной X-Request-ID и security-заголовки (CSP, X-Frame-Options)
+app/                         # Next.js entry points (SSR страницы + Route Handlers API/OIDC/Health/Metrics)
+  login/                     # Корпоративный вход SSO (OIDC + PKCE)
+  cases/                     # Список дел, обзор, документы, почта
+  admin/                     # Панель администратора, аудит и наблюдаемость
+  auth/                      # /auth/login, /auth/callback, /auth/logout
+  api/                       # /api/me, /api/idp/*, /api/v1/cases/*, /api/v1/admin/*, /api/health/*, /api/metrics
 src/
-  _pages/case-list/        # список дел
-  _pages/case-details/     # обзор, документы, почта и общий контекст дела
-  widgets/                # самостоятельные блоки страницы
-    workspace-shell/      # навигация, шапка, область содержимого
-    case-overview/        # сведения о деле и ближайший срок
-    case-timeline/        # таймлайн
-    case-navigation/      # переходы между отдельными страницами дела
-    documents-browser/    # папки, поиск, сортировка, предпросмотр
-    mail-browser/         # фильтры, поиск и цепочки переписки
-  entities/legal-case/    # типы, демоданные, логика дат, элементы дела
-  entities/case-document/ # документы и дерево папок конкретного дела
-  entities/email-thread/  # цепочки переписки конкретного дела
+  _pages/                    # Композиция экранов: login, case-list, case-details, admin
+  widgets/                   # Самостоятельные UI-блоки: workspace-shell, case-overview (+actions),
+                             # case-timeline, case-navigation, documents-browser, mail-browser, material-linker
+  entities/                  # Доменные модели: legal-case, case-document, email-thread
   shared/
-    ui/                   # Panel, Badge, элементы поиска и фильтрации
-    lib/                  # форматирование дат
-    api/                  # серверный Prisma-клиент
-prisma/                   # схема, миграции, seed
+    api/                     # Серверный слой: db (Prisma 7), auth (OIDC RS256 + DB Session),
+                             # adapters (ArchiveAdapter, MailAdapter), audit, observability (Prometheus + JSON logs)
+    lib/                     # Чистая бизнес-логика: rbac (BOLA/RBAC), validation (Zod strict), date
+    ui/                      # Panel, Badge, SourceNotice, Collection
+prisma/                      # Схема PostgreSQL 18, миграции, идемпотентный seed
+archive-share/               # Учебный том корпоративного файлового архива (монтируется в Docker как :ro)
+monitoring/                  # Конфигурация Prometheus, правила алертов и авто-провижининг дашборда Grafana
+k8s/                         # Манифесты Kubernetes (Namespace, RBAC, Deployment, Service, NetworkPolicy)
+docs/                        # OpenAPI 3.1.0 (openapi.yaml), architecture.md, ux-review.md
 ```
 
-Зависимости направлены сверху вниз: pages → widgets → features → entities → shared.
-Между слайсами используются публичные `index.ts`, внутри слайса — относительные импорты.
-В доменных типах нет зависимости от Prisma: интерфейс можно подключить к БД через адаптер данных.
-Серверный `shared/api/db.ts` защищён `server-only`; он не экспортируется в клиентский граф.
+## Ключевые архитектурные принципы
 
-Все стили — `*.module.scss`. Базовые правила ограничены классами корневого layout.
-Tailwind и глобальные CSS-файлы не используются.
-
-Страница пока использует фиксированный набор `demoCase` и дату `asOf`, поэтому открывается
-без работающей БД. PostgreSQL подготовлен отдельно: миграции, идемпотентный seed и `db:check`.
-Документы и почта показывают состояние подключения и учебные примеры. Запросы к Google
-ещё не выполняются. Выборка материалов ограничена номером дела на серверной странице;
-клиентский поиск работает только с переданными материалами этого дела.
-
-Результаты UX-разбора и принятые решения: [ux-review.md](ux-review.md).
-
-Источники: [FSD + Next.js](https://feature-sliced.design/docs/guides/tech/with-nextjs),
-[Prisma + PostgreSQL](https://www.prisma.io/docs/orm/v7/core-concepts/supported-databases/postgresql).
+1. **Единый источник истины (SSOT):** PostgreSQL хранит карточки дел, события таймлайна, назначения (`CaseMember`), серверные сессии (`Session`), журнал аудита (`AuditLog`) и ссылки привязок (`Document`, `Email`) с уникальными ограничениями от дубликатов. Оригиналы файлов остаются в архиве, оригиналы писем — на почтовом сервере.
+2. **Антикоррупционный слой (Adapter Pattern):** доступ к файловому архиву (`ArchiveAdapter`: `local-fs` с защитой от path traversal / `mock`) и к почте (`MailAdapter`: `mailpit` / `imap` read-only / `mock`) изолирован за серверными адаптерами с таймаутами (2,5 с) и управляемым режимом деградации (`pravo_degraded_mode_active`).
+3. **Безопасность (OWASP Top 10 / API Top 10):** OIDC + PKCE S256 (RS256 JWT + JWKS), серверные сессии в `HttpOnly` cookie, мгновенный отзыв сессий при оффбординге, объектная авторизация (BOLA — чужие дела возвращают `404`), строгая валидация Zod `.strict()` против BOPLA / Mass Assignment, ответы об ошибках по RFC 9457 (`application/problem+json`).
+4. **Наблюдаемость и эксплуатация:** 8 метрик Prometheus (`pravo_*`), структурированные JSON-логи в `stdout` без ПДн и секретов со сквозным `trace_id`, раздельные `readinessProbe` (`/api/health/ready`) и `livenessProbe` (`/api/health/live`), многостадийная сборка Docker и CI/CD-пайплайн с Trivy и ручным подтверждением выката в `prod`.

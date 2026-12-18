@@ -1,20 +1,145 @@
 services:
   postgres:
-    image: postgres:18
+    image: postgres:18-alpine
+    container_name: pravo-postgres
     restart: unless-stopped
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-crm_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pravo_local_pass}
       POSTGRES_DB: ${POSTGRES_DB:-legal_crm}
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
-      timeout: 5s
+      timeout: 3s
+      retries: 15
+    networks:
+      - pravo-internal
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    container_name: pravo-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+    environment:
+      MP_MAX_MESSAGES: "200"
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/api/v1/info"]
+      interval: 5s
+      timeout: 3s
       retries: 10
+    networks:
+      - pravo-internal
+
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: deps
+    container_name: pravo-db-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crm_admin}:${POSTGRES_PASSWORD:-pravo_local_pass}@postgres:5432/${POSTGRES_DB:-legal_crm}?schema=public
+      MAILPIT_SMTP_HOST: mailpit
+      MAILPIT_SMTP_PORT: "1025"
+      MAILPIT_API_URL: http://mailpit:8025
+    volumes:
+      - ./prisma:/app/prisma:ro
+      - ./prisma.config.ts:/app/prisma.config.ts:ro
+      - ./scripts:/app/scripts:ro
+    command: >
+      sh -c "npx prisma migrate deploy && npx tsx prisma/seed.ts && npx tsx scripts/seed-mailpit.ts"
+    restart: "no"
+    networks:
+      - pravo-internal
+
+  pravo-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-1.0.0}
+    image: pravo-web:1.0.0
+    container_name: pravo-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      APP_PUBLIC_URL: http://localhost:3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crm_admin}:${POSTGRES_PASSWORD:-pravo_local_pass}@postgres:5432/${POSTGRES_DB:-legal_crm}?schema=public
+      ARCHIVE_PROVIDER: ${ARCHIVE_PROVIDER:-local-fs}
+      ARCHIVE_ROOT: /archive
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-mailpit}
+      MAILPIT_API_URL: http://mailpit:8025
+      MAILPIT_SMTP_HOST: mailpit
+      MAILPIT_SMTP_PORT: "1025"
+      MAIL_ADAPTER_TIMEOUT_MS: "2500"
+      OIDC_ISSUER: https://idp.pravo.local/realms/pravo
+      OIDC_CLIENT_ID: pravo-web-crm
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-dev-oidc-client-secret-pravo-local}
+      COOKIE_SECURE: "false"
+    volumes:
+      - ./archive-share:/archive:ro
+    networks:
+      - pravo-internal
+
+  prometheus:
+    image: prom/prometheus:v2.54.0
+    container_name: pravo-prometheus
+    restart: unless-stopped
+    depends_on:
+      - pravo-web
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    networks:
+      - pravo-internal
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: pravo-grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-pravo_grafana}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/pravo-health.json"
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - pravo-internal
 
 volumes:
   postgres_data:
+
+networks:
+  pravo-internal:
+    driver: bridge

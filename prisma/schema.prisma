@@ -7,6 +7,12 @@ datasource db {
   provider = "postgresql"
 }
 
+enum UserRole {
+  LAWYER
+  ASSISTANT
+  ADMIN
+}
+
 enum CaseStatus {
   IN_PROGRESS
   ON_HOLD
@@ -19,9 +25,22 @@ enum EventKind {
   HEARING
 }
 
+enum CaseMemberAccess {
+  OWNER
+  EDITOR
+  VIEWER
+}
+
+enum AuditOutcome {
+  ALLOWED
+  DENIED
+  ERROR
+}
+
 model Client {
   id        String      @id @default(cuid())
   name      String
+  inn       String?
   email     String?
   cases     LegalCase[]
   createdAt DateTime    @default(now())
@@ -29,34 +48,59 @@ model Client {
 }
 
 model Lawyer {
-  id        String      @id @default(cuid())
-  name      String
-  email     String      @unique
-  cases     LegalCase[]
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  id          String       @id @default(cuid())
+  oidcSub     String       @unique
+  name        String
+  email       String       @unique
+  role        UserRole     @default(LAWYER)
+  adGroup     String       @default("PRAVO_LAWYERS")
+  isActive    Boolean      @default(true)
+  cases       LegalCase[]
+  memberships CaseMember[]
+  sessions    Session[]
+  auditLogs   AuditLog[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([role, isActive])
 }
 
 model LegalCase {
-  id          String      @id @default(cuid())
-  number      String      @unique
+  id          String       @id @default(uuid())
+  number      String       @unique
   title       String
   description String
   category    String
-  status      CaseStatus  @default(IN_PROGRESS)
-  openedAt    DateTime    @db.Date
+  status      CaseStatus   @default(IN_PROGRESS)
+  openedAt    DateTime     @db.Date
+  deletedAt   DateTime?
   clientId    String
   lawyerId    String
-  client      Client      @relation(fields: [clientId], references: [id], onDelete: Restrict)
-  lawyer      Lawyer      @relation(fields: [lawyerId], references: [id], onDelete: Restrict)
+  client      Client       @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  lawyer      Lawyer       @relation(fields: [lawyerId], references: [id], onDelete: Restrict)
+  members     CaseMember[]
   events      CaseEvent[]
   documents   Document[]
   emails      Email[]
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
 
   @@index([clientId])
   @@index([lawyerId, status])
+  @@index([deletedAt])
+}
+
+model CaseMember {
+  id         String           @id @default(cuid())
+  caseId     String
+  lawyerId   String
+  access     CaseMemberAccess @default(VIEWER)
+  assignedAt DateTime         @default(now())
+  legalCase  LegalCase        @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  lawyer     Lawyer           @relation(fields: [lawyerId], references: [id], onDelete: Cascade)
+
+  @@unique([caseId, lawyerId])
+  @@index([lawyerId])
 }
 
 model CaseEvent {
@@ -73,31 +117,97 @@ model CaseEvent {
   @@index([caseId, date])
 }
 
-// Metadata only. Google integrations will be implemented in a later step.
+// SSOT binding to legacy file archive (original files stay in the archive share).
 model Document {
-  id          String    @id @default(cuid())
-  caseId      String
-  legalCase   LegalCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
-  name        String
-  mimeType    String?
-  driveFileId String?   @unique
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  caseId          String
+  legalCase       LegalCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  folderId        String    @default("contracts")
+  name            String
+  format          String    @default("PDF")
+  sizeLabel       String    @default("—")
+  mimeType        String?
+  sourceKey       String    @default("archive-fs")
+  externalId      String
+  documentVersion Int       @default(1)
+  updatedAtSource DateTime  @db.Date
+  linkedById      String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
+  @@unique([caseId, sourceKey, externalId])
   @@index([caseId])
 }
 
+// SSOT binding to legacy corporate mail (original emails stay on the mail server).
 model Email {
-  id             String    @id @default(cuid())
-  caseId         String
-  legalCase      LegalCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
-  gmailMessageId String?   @unique
-  gmailThreadId  String?
-  subject        String
-  sender         String
-  receivedAt     DateTime
-  createdAt      DateTime  @default(now())
+  id                String    @id @default(cuid())
+  caseId            String
+  legalCase         LegalCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  category          String    @default("client")
+  sourceKey         String    @default("mailpit")
+  externalMessageId String
+  externalThreadId  String
+  subject           String
+  sender            String
+  participants      String
+  receivedAt        DateTime
+  linkedById        String?
+  createdAt         DateTime  @default(now())
 
+  @@unique([caseId, sourceKey, externalMessageId])
   @@index([caseId, receivedAt])
-  @@index([gmailThreadId])
+  @@index([externalThreadId])
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  lawyerId  String
+  lawyer    Lawyer    @relation(fields: [lawyerId], references: [id], onDelete: Cascade)
+  oidcNonce String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([lawyerId, revokedAt])
+  @@index([expiresAt])
+}
+
+model OidcAuthAttempt {
+  id           String   @id @default(cuid())
+  state        String   @unique
+  nonce        String
+  codeVerifier String
+  returnTo     String   @default("/cases")
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id           String       @id @default(cuid())
+  ts           DateTime     @default(now())
+  traceId      String
+  actorId      String?
+  actor        Lawyer?      @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorSub     String?
+  actorRole    String?
+  event        String
+  outcome      AuditOutcome
+  resourceType String?
+  resourceId   String?
+  route        String?
+  detail       String?
+
+  @@index([ts])
+  @@index([event])
+  @@index([actorSub])
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }

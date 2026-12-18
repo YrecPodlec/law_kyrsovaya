@@ -1,0 +1,93 @@
+name: Build, Scan and Deploy PRAVO
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: registry.pravo.local
+  IMAGE_NAME: crm/pravo-web
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Prisma & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npx prisma validate
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  build-and-scan:
+    name: Build Docker Image & Trivy CVE Scan
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build multi-stage image
+        run: |
+          docker build \
+            --build-arg APP_VERSION=${{ github.sha }} \
+            -t $REGISTRY/$IMAGE_NAME:${{ github.sha }} .
+      - name: Scan image for HIGH/CRITICAL CVEs
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+      - name: Push immutable tag to corporate registry
+        if: env.REGISTRY_ENABLED == 'true'
+        run: |
+          echo "${{ secrets.REGISTRY_PASSWORD }}" | docker login $REGISTRY -u "${{ secrets.REGISTRY_USERNAME }}" --password-stdin
+          docker push $REGISTRY/$IMAGE_NAME:${{ github.sha }}
+
+  deploy-stage:
+    name: Deploy to Stage
+    needs: build-and-scan
+    if: vars.ENABLE_CLUSTER_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: stage
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply Prisma migrations (stage)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_STAGE }}
+        run: |
+          npm ci
+          npx prisma migrate deploy
+      - name: Rollout to pravo-stage
+        run: |
+          kubectl -n pravo-stage set image deployment/pravo-web web=$REGISTRY/$IMAGE_NAME:${{ needs.build-and-scan.outputs.image_tag }}
+          kubectl -n pravo-stage rollout status deployment/pravo-web --timeout=120s
+
+  deploy-prod:
+    name: Deploy to Production (Manual Approval)
+    needs: [build-and-scan, deploy-stage]
+    if: vars.ENABLE_CLUSTER_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply Prisma migrations (prod)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
+        run: |
+          npm ci
+          npx prisma migrate deploy
+      - name: Rollout to pravo-prod
+        run: |
+          kubectl -n pravo-prod set image deployment/pravo-web web=$REGISTRY/$IMAGE_NAME:${{ needs.build-and-scan.outputs.image_tag }}
+          kubectl -n pravo-prod rollout status deployment/pravo-web --timeout=120s

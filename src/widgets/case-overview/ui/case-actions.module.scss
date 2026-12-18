@@ -1,0 +1,32 @@
+.bar { padding: 16px 22px; margin-bottom: 20px; }
+.row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+.statusGroup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.label { font-size: 12px; color: #677790; font-weight: 600; margin-right: 4px; }
+.statusBtn, .statusActive {
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+  border: 1px solid #d5dfed; transition: all .15s;
+}
+.statusBtn { background: #fff; color: #3a4c68; &:hover { background: #eef3fb; } }
+.statusActive { background: #172942; border-color: #172942; color: #fff; }
+.eventBtn {
+  display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 8px; border: 0;
+  background: #315dc5; color: #fff; font-size: 12px; font-weight: 600;
+  &:hover { background: #264ca6; }
+}
+.okMsg { margin-top: 10px; font-size: 12px; color: #1f6b45; background: #ecf7f1; border: 1px solid #c5e6d3; border-radius: 8px; padding: 8px 12px; }
+.errMsg { margin-top: 10px; font-size: 12px; color: #a82020; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 8px 12px; }
+.eventForm {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid #e6ecf5;
+  label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: #5b6d88; }
+  input, select { border: 1px solid #d5dfed; border-radius: 8px; padding: 8px 10px; font-size: 13px; color: #1b2c47; background: #fff; font-family: inherit; }
+}
+.full { grid-column: 1 / -1; }
+.formBtns { grid-column: 1 / -1; display: flex; gap: 8px; }
+.saveBtn { padding: 8px 14px; border-radius: 8px; border: 0; background: #172942; color: #fff; font-size: 12px; font-weight: 600; }
+.cancelBtn { padding: 8px 12px; border-radius: 8px; border: 1px solid #d5dfed; background: #fff; color: #4a5c78; font-size: 12px; }
+.readOnlyBar {
+  display: flex; align-items: center; gap: 9px; padding: 11px 15px; margin-bottom: 18px;
+  border-radius: 10px; background: #f3f6fb; border: 1px solid #dde4ef; color: #536480; font-size: 12px;
+}
+@media (max-width: 760px) { .eventForm { grid-template-columns: 1fr; } }

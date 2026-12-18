@@ -1,1 +1,29 @@
-.notice { display: flex; gap: 10px; align-items: flex-start; padding: 15px 18px; background: #eef4ff; border: 1px solid #dbe6fa; border-radius: 9px; color: #637a9e; margin-bottom: 20px; svg { margin-top: 2px; } p { font-size: 12px; line-height: 1.8; } strong { color: #47658e; font-weight: 600; } }
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: #edf3fe;
+  border: 1px solid #d4e1fb;
+  color: #31476d;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 18px;
+  svg { margin-top: 2px; color: #3d63b8; }
+  strong { font-weight: 600; color: #1d3254; }
+}
+.connected {
+  background: #ecf7f1;
+  border-color: #c5e6d3;
+  color: #1f4f38;
+  svg { color: #227a4f; }
+  strong { color: #15402b; }
+}
+.degraded {
+  background: #fff6e6;
+  border-color: #f3d299;
+  color: #6a440c;
+  svg { color: #c7770d; }
+  strong { color: #4d3006; }
+}
